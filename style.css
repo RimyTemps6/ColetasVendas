@@ -265,3 +265,7 @@ body[data-view="login"] .lnk{display:block;margin-top:14px}
 .patient-copy-actions select{flex:1 1 200px;min-width:0;margin:0}
 #patient-copy-message{margin:8px 0 0}
 #patient-copy-message:empty{display:none}
+
+.codigo-eq{font-size:34px;font-weight:800;letter-spacing:3px;margin:6px 0 10px;color:var(--pr)}
+.chk{display:flex;gap:8px;align-items:center;margin:4px 0;font-size:15px}
+.chk input{width:auto;margin:0}

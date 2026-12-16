@@ -1,4 +1,4 @@
-const CACHE='tiatay-v19';
+const CACHE='tiatay-v20';
 const ROOT=new URL(self.registration.scope);
 const FILES=['./','./index.html','./style.css?v=19','./App.js?v=19','./install.js?v=19',
  './firebase-config.js','./manifest.json?v=19','./logo.jpg','./icon-192.png','./icon-512.png','./icon-maskable-512.png'];

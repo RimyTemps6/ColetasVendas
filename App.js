@@ -61,7 +61,7 @@ const CACHE={},LAST={},LS={},SESSION_DATA={},UNS=[];
 let U=[],uMap={},CHATS=[],comsA=[],comsB=[],booting=true,flash=null,authMsg='',tid=0;
 const erro=e=>{console.error(e);const t=$('#st');if(t)t.textContent='Erro: '+((e&&e.code)||'sincronização')};
 const jstr=o=>JSON.stringify(o,(k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.keys(v).sort().reduce((r,x)=>(r[x]=v[x],r),{}):v);
-const mk=(id,d)=>({id,k:d.k,show:d.show||d.name,name:d.name,foto:d.foto||'',admin:d.r==='a',role:d.r==='p'?'pai':d.r==='f'?'func':d.r==='s'?'sec':undefined,kid:d.kid});
+const mk=(id,d)=>({id,k:d.k,show:d.show||d.name,name:d.name,foto:d.foto||'',admin:d.r==='a',role:d.r==='p'?'pai':d.r==='f'?'func':d.r==='s'?'sec':undefined,kid:d.kid,r:d.r,visitante:d.r==='v',lider:!!d.lider,dono:d.dono,clinica:d.clinica,status:d.status,perms:d.perms||[],expira:d.expira,revogado:!!d.revogado});
 const allUsers=()=>U;
 const nameOf=k=>(allUsers().find(u=>u.k===k)||{}).name||(k===ADMIN.k?ADMIN.name:k);
 const load=k=>{listen(k);return CACHE[k]||EMPTY()};
@@ -188,14 +188,168 @@ function cpfOk(c){
 }
 function pct(s){let t={i:0,a:0,e:0};Object.values(s.trials).forEach(a=>a.forEach(c=>t[c[0]]++));const n=t.i+t.a+t.e;return{n,i:n?Math.round(t.i/n*100):0,a:n?Math.round(t.a/n*100):0,e:n?Math.round(t.e/n*100):0}}
 
+/* ---------- Clínica: líder, membro e visitante (acrescentado sobre o sistema original) ---------- */
+const TEAM_CHARS='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const rndK=(n,c='abcdefghjkmnpqrstuvwxyz23456789')=>{const a=new Uint32Array(n);crypto.getRandomValues(a);return [...a].map(x=>c[x%c.length]).join('')};
+const PERM_VIEWS={pacientes:['pac'],sessoes:['ses','gra'],agenda:['cal'],relatorios:['rel']};
+const PERM_NOMES={pacientes:'Pacientes',sessoes:'Sessões',agenda:'Agenda',relatorios:'Relatórios'};
+const DURAS=[['1 hora',3600e3],['1 dia',864e5],['7 dias',7*864e5],['30 dias',30*864e5]];
+const novoCadK=()=>({papel:'',passo:1,nome:'',clinica:'',codigo:''});
+let CADM=false, CAD_PENDING=false, CAD=novoCadK();
+const LIDER={items:[],cred:null};
+const googleProv=new firebase.auth.GoogleAuthProvider();
+googleProv.setCustomParameters({prompt:'select_account'});
+const primeiroNome=n=>String(n||'').trim().split(/\s+/)[0]||'Usuário';
+const fmtCodT=c=>c?c.slice(0,3)+'-'+c.slice(3):'';
+const codN=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+const expiraDate=x=>x.expira?new Date(x.expira):null;
+const fmtDT=d=>d?d.toLocaleDateString('pt-BR')+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}):'';
+const copiarTxt=t=>{(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).catch(()=>{const x=document.createElement('textarea');x.value=t;document.body.appendChild(x);x.select();document.execCommand('copy');x.remove()})};
+const allowedViews=()=>{
+ if(!user)return [];
+ if(roleOf(user)==='v')return [...new Set([...(user.perms||[]).flatMap(p=>PERM_VIEWS[p]||[]),'per'])];
+ return [...ALLOW[roleOf(user)],...(user.lider?['cla']:[])];
+};
+/* motivo para não deixar entrar (pendente, recusado, revogado ou expirado) */
+const motivoBloqueio=x=>{
+ if(x.visitante){
+  if(x.revogado)return 'O líder removeu o seu acesso.';
+  const e=expiraDate(x);
+  if(e&&e<new Date())return 'O prazo do seu acesso terminou. Peça um novo acesso ao líder.';
+  return '';
+ }
+ if(x.dono){
+  if(x.status==='pendente')return 'Seu pedido está aguardando a aprovação do líder.';
+  if(x.status!=='aprovado')return 'O líder não liberou seu acesso.';
+ }
+ return '';
+};
+const errCad=e=>{const c=(e&&e.code)||'';
+ if(c==='codigo')return 'Código da equipe não encontrado. Confira com o líder.';
+ if(c==='auth/popup-closed-by-user')return 'A janela do Google foi fechada antes de concluir.';
+ if(c==='auth/popup-blocked')return 'O navegador bloqueou a janela de login. Permita pop-ups deste site.';
+ if(c==='auth/email-already-in-use')return 'Não foi possível gerar o usuário. Tente de novo.';
+ if(c==='auth/network-request-failed')return 'Sem internet.';
+ if(c.includes('permission'))return 'Sem permissão. Confira as regras do Firestore.';
+ return 'Não foi possível concluir: '+(e&&e.message||c||'erro');
+};
+/* acompanha o próprio cadastro: se for bloqueado ou expirar, sai na hora */
+function vigia(x){
+ UNS.push(fs.collection('users').doc(x.id).onSnapshot(s=>{
+  if(!s.exists)return;
+  const m=motivoBloqueio(mk(s.id,s.data()));
+  if(m){authMsg=m;auth.signOut()}
+ },e=>console.warn('vigia',e.code)));
+}
+setInterval(()=>{if(user&&(user.visitante||user.dono)){const m=motivoBloqueio(user);if(m){authMsg=m;auth.signOut()}}},60000);
+/* líder acompanha membros e visitantes ligados à equipe */
+function startLider(){
+ UNS.push(fs.collection('users').where('dono','==',user.k).onSnapshot(s=>{LIDER.items=s.docs.map(d=>mk(d.id,d.data()));after()},e=>console.warn('equipe',e.code)));
+}
+function cadLerCampos(){
+ const n=$('#cad-nome'),c=$('#cad-clinica'),cd=$('#cad-codigo');
+ if(n)CAD.nome=n.value;if(c)CAD.clinica=c.value;if(cd)CAD.codigo=cd.value;
+}
+function cadMsg(t){authMsg=t;render()}
+function cadProx(){
+ cadLerCampos();const c=CAD;
+ if(c.passo===1&&c.nome.trim().length<3)return cadMsg('Digite seu nome completo.');
+ if(c.passo===2&&c.papel==='lider'&&c.clinica.trim().length<2)return cadMsg('Digite o nome da clínica.');
+ if(c.passo===2&&c.papel==='membro'&&codN(c.codigo).length!==6)return cadMsg('O código da equipe tem 6 caracteres.');
+ c.passo++;authMsg='';render();
+}
+async function cadFinal(){
+ cadLerCampos();const c=CAD,nome=c.nome.trim();
+ CAD_PENDING=true;authMsg='Escolha a conta Google na janela que abriu.';render();
+ try{
+  const {user:u}=await auth.signInWithPopup(googleProv);
+  if(c.papel==='lider'){
+   const code=rndK(6,TEAM_CHARS),k='lid'+code.toLowerCase();
+   await fs.collection('clinicas').doc(code).set({nome:c.clinica.trim(),liderK:k,liderUid:u.uid,liderNome:nome});
+   await fs.collection('users').doc(u.uid).set({k,show:primeiroNome(nome),name:nome,r:'f',lider:true,clinica:code,status:'aprovado',email:u.email||''});
+   CAD_PENDING=false;CADM=false;CAD=novoCadK();authMsg='';
+   const sn=await fs.collection('users').doc(u.uid).get();
+   enter(mk(sn.id,sn.data()));
+  }else{
+   const cod=codN(c.codigo),cs=await fs.collection('clinicas').doc(cod).get();
+   if(!cs.exists)throw {code:'codigo'};
+   const k='mem'+u.uid.slice(0,12).toLowerCase();
+   await fs.collection('users').doc(u.uid).set({k,show:primeiroNome(nome),name:nome,r:'f',dono:cs.data().liderK,clinica:cod,status:'pendente',email:u.email||''});
+   CAD_PENDING=false;CADM=false;CAD=novoCadK();
+   await auth.signOut();
+   authMsg='Pedido enviado. Quando o líder aprovar, entre com o Google escolhendo a mesma conta.';
+   render();
+  }
+ }catch(e){CAD_PENDING=false;authMsg=errCad(e);render()}
+}
+async function criarVisitante(){
+ const am=$('#amv'),nome=$('#vn').value.trim(),dur=DURAS[+$('#vd').value];
+ const perms=[...document.querySelectorAll('.vperm:checked')].map(i=>i.value);
+ if(nome.length<3)return am.textContent='Digite o nome da pessoa.';
+ if(!perms.length)return am.textContent='Escolha pelo menos um item de acesso.';
+ const k=(norm(primeiroNome(nome)).slice(0,10)||'visitante')+rndK(3,'0123456789');
+ const senha=rndK(8,'0123456789');
+ am.textContent='Criando acesso...';
+ try{
+  const id=await criarConta(k,senha);
+  await fs.collection('users').doc(id).set({k,show:primeiroNome(nome),name:nome,r:'v',dono:user.k,clinica:user.clinica,perms,expira:new Date(Date.now()+dur[1]).toISOString(),revogado:false});
+  LIDER.cred={k,senha,nome};
+ }catch(e){return am.textContent=errCad(e)}
+ render();
+}
+function vCadastro(){
+ const c=CAD,logo='<span class="logo hero" role="img" aria-label="Tia Tay"></span>';
+ if(!c.papel)return logo+'<div class="card"><h2>Cadastrar</h2><p class="mu">Como você vai usar o sistema?</p><div class="row"><button class="btn pr big" data-a="cadpapel" data-p="lider">Sou líder da clínica</button></div><div class="row"><button class="btn big" data-a="cadpapel" data-p="membro">Sou membro da equipe</button></div><p class="mu">Visitantes não se cadastram: entram com o usuário e a senha enviados pelo líder.</p><button class="lnk" data-a="cadlogin">‹ Voltar ao login</button></div>';
+ const lider=c.papel==='lider';
+ let corpo='';
+ if(c.passo===1)corpo='<label for="cad-nome">Seu nome completo</label><input id="cad-nome" value="'+esc(c.nome)+'" autocomplete="name">';
+ if(c.passo===2)corpo=lider?'<label for="cad-clinica">Nome da clínica</label><input id="cad-clinica" value="'+esc(c.clinica)+'">':'<label for="cad-codigo">Código da equipe</label><input id="cad-codigo" value="'+esc(c.codigo)+'" autocapitalize="characters" placeholder="Ex.: ABC-123">';
+ if(c.passo===3)corpo='<p>'+(lider?'Clínica: <b>'+esc(c.clinica)+'</b>':'Equipe: <b>'+esc(fmtCodT(codN(c.codigo)))+'</b>')+'</p><p class="mu">Escolha a conta Google que vai salvar e entrar no sistema.'+(lider?'':' Seu pedido será enviado ao líder.')+'</p>';
+ const botoes=c.passo<3
+  ?(c.passo>1?'<button class="btn" data-a="cadant">Voltar</button>':'')+'<button class="btn pr" data-a="cadprox">Continuar</button>'
+  :'<button class="btn" data-a="cadant">Voltar</button><button class="btn pr" data-a="cadfim">Escolher Gmail e '+(lider?'concluir':'solicitar acesso')+'</button>';
+ return logo+'<div class="card"><h2>'+(lider?'Cadastro do líder':'Cadastro do membro')+'</h2><p class="mu">Passo '+c.passo+' de 3</p>'+corpo+'<p class="am">'+esc(authMsg)+'</p><div class="row">'+botoes+'</div><button class="lnk" data-a="cadlogin">‹ Voltar ao login</button></div>';
+}
+function loginExtra(){
+ return '<div class="card"><h3>Líder ou membro</h3><p class="mu">Entre com a conta Google salva no cadastro.</p><button class="btn pr big" data-a="ggoogle">Entrar com Google</button><button class="btn big" data-a="cadir">Cadastrar líder ou membro</button><p class="mu">Visitante: use o usuário e a senha enviados pelo líder no campo acima.</p></div>';
+}
+function vAuth(){ return CADM?vCadastro():vAuthBase()+loginExtra(); }
+
+function vCla(){
+ if(!user.lider)return '<p class="mu">Esta área é exclusiva do líder da equipe.</p>';
+ const it=LIDER.items,agora=new Date();
+ const pend=it.filter(x=>x.dono&&!x.visitante&&x.status==='pendente');
+ const apr=it.filter(x=>x.dono&&!x.visitante&&x.status==='aprovado');
+ const bl=it.filter(x=>x.dono&&!x.visitante&&x.status==='recusado');
+ const vis=it.filter(x=>x.visitante);
+ const linha=(x,btns)=>'<div class="card"><span class="who">'+av(x.k,x.name)+'<b>'+esc(x.name)+'</b></span><div class="row">'+btns+'</div></div>';
+ const st=x=>x.revogado?'Revogado':(expiraDate(x)&&expiraDate(x)<agora?'Expirado':'Ativo');
+ return '<h2>Clínica</h2>'
+  +'<div class="card"><h3>Código da equipe</h3><p class="codigo-eq">'+esc(fmtCodT(user.clinica))+'</p><p class="mu">Passe este código aos membros para que eles entrem na equipe.</p><button class="btn pr" data-a="ccopy">Copiar código</button></div>'
+  +'<div class="card"><h3>Informações gerais</h3><p><b>Líder:</b> '+esc(user.name)+'</p><p><b>Membros aprovados:</b> '+apr.length+' · <b>Pedidos pendentes:</b> '+pend.length+'</p><p><b>Visitantes ativos:</b> '+vis.filter(x=>st(x)==='Ativo').length+'</p></div>'
+  +'<h2>Pedidos de membros</h2>'
+  +(pend.map(x=>linha(x,'<button class="btn pr" data-a="mapr" data-id="'+x.id+'">Aprovar</button><button class="btn" data-a="mrec" data-id="'+x.id+'">Recusar</button>')).join('')||'<p class="mu">Nenhum pedido pendente.</p>')
+  +'<h2>Membros</h2>'
+  +(apr.map(x=>linha(x,'<button class="btn ce" data-a="mrec" data-id="'+x.id+'">Bloquear</button>')).join('')||'<p class="mu">Nenhum membro aprovado ainda.</p>')
+  +bl.map(x=>linha(x,'<button class="btn" data-a="mapr" data-id="'+x.id+'">Liberar acesso</button>')).join('')
+  +'<h2>Visitantes</h2>'
+  +'<div class="card"><h3>Novo visitante</h3>'
+  +'<label for="vn">Nome da pessoa</label><input id="vn" maxlength="60">'
+  +'<label for="vd">Tempo de acesso</label><select id="vd">'+DURAS.map((d,i)=>'<option value="'+i+'"'+(i===1?' selected':'')+'>'+d[0]+'</option>').join('')+'</select>'
+  +'<p class="mu">O que pode acessar</p>'+Object.keys(PERM_NOMES).map(k=>'<label class="chk"><input type="checkbox" class="vperm" value="'+k+'"'+(k==='pacientes'?' checked':'')+'> '+PERM_NOMES[k]+'</label>').join('')
+  +'<p class="am" id="amv"></p><button class="btn pr big" data-a="vnew">Criar acesso do visitante</button></div>'
+  +(LIDER.cred?'<div class="card"><h3>Acesso criado</h3><p class="mu">Anote agora. A senha não aparece depois.</p><p><b>Usuário:</b> <code>'+esc(LIDER.cred.k)+'</code></p><p><b>Senha:</b> <code>'+esc(LIDER.cred.senha)+'</code></p><div class="row"><button class="btn pr" data-a="vcopy">Copiar dados</button><button class="btn" data-a="vfech">Fechar</button></div></div>':'')
+  +(vis.map(x=>linha(x,'<span class="mu">'+st(x)+' · até '+fmtDT(expiraDate(x))+'</span>'+(st(x)==='Ativo'?'<button class="btn ce" data-a="vrev" data-id="'+x.id+'">Revogar</button>':''))).join('')||'<p class="mu">Nenhum visitante cadastrado.</p>');
+}
+
 /* ---------- Login ---------- */
-function vAuth(){
+function vAuthBase(){
  const logo='<span class="logo hero" role="img" aria-label="Tia Tay, Desenvolvimento Infantil e Neurodivergências"></span><h2 class="auth-title">Entrar no Tia Tay</h2>';
  if(cfgErr)return logo+'<div class="card"><p class="am">Falta configurar o Firebase. Preencha o arquivo firebase-config.js.</p></div>';
  if(booting)return logo+'<p class="mu" style="text-align:center">Carregando...</p>';
  return logo+'<div class="card"><label for="lu">Usuário (nome sem espaços)</label><input id="lu" autocomplete="username" autocapitalize="none"><label for="lp">Senha</label><input id="lp" type="password" autocomplete="current-password"><p class="am" id="am">'+esc(authMsg)+'</p><button class="btn pr big" data-a="login">Entrar</button><button class="lnk" data-a="forgot">Esqueci a senha do administrador</button><p class="mu">Não tem acesso? Peça à Tia Tay para criar seu usuário.</p></div>'+instCard();
 }
-function enter(x){stopAll();user=x;uMap={[x.id]:x};U=[x];vk=x.k;startShared();db=roleOf(x)==='p'||roleOf(x)==='s'?EMPTY():load(vk);view=roleOf(x)==='p'||roleOf(x)==='s'?'cal':'pac';cur=null;eg=null;ses=null;cth='';finMsg=null;authMsg='';ed=null;relPid='';booting=false;render()}
+function enter(x){stopAll();user=x;uMap={[x.id]:x};U=[x];vk=x.dono||x.k;startShared();db=roleOf(x)==='p'||roleOf(x)==='s'?EMPTY():load(vk);view=roleOf(x)==='p'||roleOf(x)==='s'?'cal':'pac';cur=null;eg=null;ses=null;cth='';finMsg=null;authMsg='';ed=null;relPid='';booting=false;if(x.lider)startLider();if(x.dono)vigia(x);render()}
 async function doLogin(){
  const ru=$('#lu').value.trim().toLowerCase(),k=ru===ADMIN_MAIL.toLowerCase()?ADMIN.k:norm(ru),raw=$('#lp').value,p=isAdminK(k)?raw:raw.replace(/\D/g,''),am=$('#am');
  if(!k||!p){am.textContent='Digite usuário e senha.';return}
@@ -535,7 +689,7 @@ function vDad(){
 }
 /* ---------- Papéis, fotos, comunicados e chat ---------- */
 const staff=()=>allUsers().filter(u=>u.role!=='pai'&&u.role!=='sec');
-const roleOf=u=>u.admin?'a':u.role==='pai'?'p':u.role==='sec'?'s':'f';
+const roleOf=u=>u.admin?'a':u.visitante?'v':u.role==='pai'?'p':u.role==='sec'?'s':'f';
 const MIN_SESSAO=50;
 const lget=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
 const lset=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
@@ -1276,17 +1430,17 @@ function render(){
  const ri=$('#rin'),keepR=ri?ri.value:'',focR=!!ri&&document.activeElement===ri;
  if(ed&&ed.html!==null&&$('#paper')){ed.html=$('#paper').innerHTML;const t=$('#rt');if(t)ed.title=t.value}
  const r=user?roleOf(user):'',ci=$('#cm'),keep=ci?ci.value:'',foc=!!ci&&document.activeElement===ci;
- if(user&&!ALLOW[r].includes(view))view=r==='p'||r==='s'?'cal':'pac';
+ if(user&&!allowedViews().includes(view))view=r==='p'||r==='s'?'cal':(allowedViews()[0]||'per');
  document.body.classList.toggle('signed-in',!!user);
  document.body.dataset.view=user?view:'login';
  $('nav').hidden=!user;$('#out').hidden=!user;$('#me').hidden=!user;
  if(user)$('#me').innerHTML=av(user.k,user.name);
  const bar=((r==='a'&&!['eq','avi','cha','per','raf','pnl','pto','dash'].includes(view)&&!(view==='rel'&&ed))||(r==='s'&&view==='cal'))?`<div class="vbar"><label for="vs">Ver dados de</label><select id="vs">${(r==='s'?U.filter(u=>u.role==='func'):staff()).map(u=>`<option value="${u.k}" ${u.k===vk?'selected':''}>${esc(u.name)}</option>`).join('')}</select></div>`:'';
  const openHistory=(view==='ses'||view==='pnl')?new Set([...document.querySelectorAll('details[data-history][open]')].map(el=>el.dataset.history)):null;
- $('#main').innerHTML=user?bar+({pac:vPac,ses:vSes,gra:vGra,cal:r==='p'?vAgPai:vCal,dad:vDad,dash:vDashboard,rel:vRel,raf:vRaf,pnl:vPnl,pto:vPto,eq:vEq,avi:vAvi,cha:vCha,per:vPer})[view]():vAuth();
+ $('#main').innerHTML=user?bar+({pac:vPac,ses:vSes,gra:vGra,cal:r==='p'?vAgPai:vCal,dad:vDad,dash:vDashboard,rel:vRel,raf:vRaf,pnl:vPnl,pto:vPto,eq:vEq,avi:vAvi,cha:vCha,per:vPer,cla:vCla})[view]():vAuth();
  if(user&&view==='pac'&&!cur)filterPatients();
  if(openHistory?.size)document.querySelectorAll('details[data-history]').forEach(el=>{el.open=openHistory.has(el.dataset.history)});
- document.querySelectorAll('nav button').forEach(b=>{b.dataset.l=b.dataset.l||b.textContent;b.classList.toggle('on',b.dataset.v===view);if(b.dataset.v===view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');b.hidden=!(user&&b.dataset.r.includes(r));const n=user?(b.dataset.v==='cha'?unreadChat():b.dataset.v==='avi'?unreadCom():0):0;b.textContent=b.dataset.l+(n?' ('+n+')':'')});
+ document.querySelectorAll('nav button').forEach(b=>{b.dataset.l=b.dataset.l||b.textContent;b.classList.toggle('on',b.dataset.v===view);if(b.dataset.v===view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');b.hidden=!(user&&(b.dataset.r.includes(r)||(r==='v'&&allowedViews().includes(b.dataset.v))||(b.dataset.v==='cla'&&user.lider)));const n=user?(b.dataset.v==='cha'?unreadChat():b.dataset.v==='avi'?unreadCom():0):0;b.textContent=b.dataset.l+(n?' ('+n+')':'')});
  const status=$('#st');status.textContent=navigator.onLine?'Online':'Offline';status.dataset.offline=String(!navigator.onLine);
  {const rn=$('#rin');if(rn){rn.value=keepR;if(focR)rn.focus();scrollTo(0,document.body.scrollHeight)}}
  $('#main').classList.toggle('wide',!!(user&&view==='rel'&&ed));
@@ -1299,7 +1453,21 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('[data-a]');if(!b)return;
  const a=b.dataset.a,d=b.dataset;
  if(a==='gh'){b.classList.toggle('on');return}
- if(a==='login'){doLogin();return}
+ if(a==='ggoogle'){authMsg='';auth.signInWithPopup(googleProv).catch(err=>{authMsg=errCad(err);render()});return}
+if(a==='cadir'){CADM=true;CAD=novoCadK();authMsg='';render();return}
+if(a==='cadlogin'){CADM=false;CAD=novoCadK();authMsg='';render();return}
+if(a==='cadpapel'){CAD={...novoCadK(),papel:d.p};authMsg='';render();return}
+if(a==='cadprox'){cadProx();return}
+if(a==='cadant'){cadLerCampos();CAD.passo--;authMsg='';render();return}
+if(a==='cadfim'){cadFinal();return}
+if(a==='ccopy'){copiarTxt(fmtCodT(user.clinica));return}
+if(a==='vnew'){criarVisitante();return}
+if(a==='vcopy'){copiarTxt('Usuário: '+LIDER.cred.k+'\nSenha: '+LIDER.cred.senha);return}
+if(a==='vfech'){LIDER.cred=null;render();return}
+if(a==='vrev'){fs.collection('users').doc(d.id).update({revogado:true}).catch(erro);return}
+if(a==='mapr'){fs.collection('users').doc(d.id).update({status:'aprovado'}).catch(erro);return}
+if(a==='mrec'){fs.collection('users').doc(d.id).update({status:'recusado'}).catch(erro);return}
+if(a==='login'){doLogin();return}
  if(a==='uadd'){doAddUser();return}
  if(a==='sadd'){doAddSec();return}
  if(a==='aadm'){doAddAdmin();return}
@@ -1433,8 +1601,11 @@ if(cfgErr){booting=false;render()}
 else auth.onAuthStateChanged(async fu=>{
  if(!fu){stopAll();patientQuery='';user=null;ses=null;cur=null;eg=null;booting=false;render();return}
  try{
+  if(CAD_PENDING)return;
   const sn=await fs.collection('users').doc(fu.uid).get();
-  if(!sn.exists){authMsg='Esta conta não tem perfil no sistema. Peça à Tia Tay para criar seu usuário.';await auth.signOut();return}
-  enter(mk(sn.id,sn.data()));
+  if(!sn.exists){authMsg='Esta conta não tem cadastro. Use "Cadastrar" para criar sua conta.';await auth.signOut();return}
+  const x=mk(sn.id,sn.data()),bloq=motivoBloqueio(x);
+  if(bloq){authMsg=bloq;await auth.signOut();return}
+  enter(x);
  }catch(e){authMsg='Não foi possível carregar sua conta. Verifique a internet e recarregue.';booting=false;render()}
 });
