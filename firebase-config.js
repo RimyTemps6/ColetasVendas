@@ -1,4 +1,4 @@
-/* Configuração do projeto Firebase "coletasvendas-4f025" (versão comercial). */
+// Configuração do projeto Firebase "coletasvendas-4f025".
 const FIREBASE_CONFIG = {
   apiKey: 'AIzaSyCBaLuXLJiAjHo-FQRJUPO_j3bk8hVngGc',
   authDomain: 'coletasvendas-4f025.firebaseapp.com',
@@ -8,3 +8,7 @@ const FIREBASE_CONFIG = {
   appId: '1:62928244375:web:5cec6220a900cb9831a3d2',
   measurementId: 'G-41MKQB9PK5'
 };
+
+// E-mail do login da administradora (no app ela digita só: tiatay).
+// Use um e-mail REAL seu: assim o botão "Esqueci a senha" funciona.
+const ADMIN_EMAIL = 'rimytemps6@gmail.com';
