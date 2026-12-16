@@ -1,10 +1,10 @@
-/* Cole aqui a configuração do SEU projeto Firebase
-   (Console do Firebase > Configurações do projeto > Seus apps > Config). */
+/* Configuração do projeto Firebase "coletasvendas-4f025" (versão comercial). */
 const FIREBASE_CONFIG = {
-  apiKey: 'COLE_AQUI',
-  authDomain: 'COLE_AQUI.firebaseapp.com',
-  projectId: 'COLE_AQUI',
-  storageBucket: 'COLE_AQUI.firebasestorage.app',
-  messagingSenderId: 'COLE_AQUI',
-  appId: 'COLE_AQUI'
+  apiKey: 'AIzaSyCBaLuXLJiAjHo-FQRJUPO_j3bk8hVngGc',
+  authDomain: 'coletasvendas-4f025.firebaseapp.com',
+  projectId: 'coletasvendas-4f025',
+  storageBucket: 'coletasvendas-4f025.firebasestorage.app',
+  messagingSenderId: '62928244375',
+  appId: '1:62928244375:web:5cec6220a900cb9831a3d2',
+  measurementId: 'G-41MKQB9PK5'
 };
