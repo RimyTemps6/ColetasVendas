@@ -1,0 +1,84 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* ---------- funções auxiliares ---------- */
+    function logado() {
+      return request.auth != null;
+    }
+    function uid() {
+      return request.auth.uid;
+    }
+    function ehLider(cid) {
+      return logado()
+        && exists(/databases/(default)/documents/clinicas/$(cid))
+        && get(/databases/(default)/documents/clinicas/$(cid)).data.liderUid == uid();
+    }
+    function ehMembroAprovado(cid) {
+      return logado()
+        && exists(/databases/(default)/documents/clinicas/$(cid)/membros/$(uid()))
+        && get(/databases/(default)/documents/clinicas/$(cid)/membros/$(uid())).data.status == 'aprovado';
+    }
+    function visitanteDados(cid) {
+      return get(/databases/(default)/documents/clinicas/$(cid)/visitantes/$(uid())).data;
+    }
+    function visitanteAtivo(cid) {
+      return logado()
+        && exists(/databases/(default)/documents/clinicas/$(cid)/visitantes/$(uid()))
+        && visitanteDados(cid).revogado == false
+        && visitanteDados(cid).expiraEm > request.time;
+    }
+    function podeEditar(cid) {
+      return ehLider(cid) || ehMembroAprovado(cid);
+    }
+    function podeVer(cid, secao) {
+      return podeEditar(cid)
+        || (visitanteAtivo(cid) && secao in visitanteDados(cid).permissoes);
+    }
+
+    /* ---------- usuários (um perfil por conta) ---------- */
+    match /usuarios/{usuario} {
+      allow get: if logado() && uid() == usuario;
+      allow create: if logado() && uid() == usuario && (
+        (request.resource.data.papel == 'lider' && request.resource.data.status == 'aprovado')
+        || (request.resource.data.papel == 'membro' && request.resource.data.status == 'pendente'));
+      /* o líder cria o perfil do visitante */
+      allow create: if logado() && request.resource.data.papel == 'visitante'
+        && ehLider(request.resource.data.clinicaId);
+      /* o líder aprova ou recusa membros: só muda o status */
+      allow update: if ehLider(resource.data.clinicaId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+    }
+
+    /* ---------- clínicas ---------- */
+    match /clinicas/{cid} {
+      /* get sem list: quem tem o código consegue abrir a equipe, mas ninguém lista todas */
+      allow get: if logado();
+      allow create: if logado() && request.resource.data.liderUid == uid();
+      allow update, delete: if ehLider(cid);
+
+      match /membros/{m} {
+        allow get: if logado() && (uid() == m || ehLider(cid));
+        allow list: if ehLider(cid);
+        allow create: if logado() && uid() == m && request.resource.data.status == 'pendente';
+        allow update: if ehLider(cid);
+      }
+
+      match /visitantes/{v} {
+        allow get: if logado() && (uid() == v || ehLider(cid));
+        allow list: if ehLider(cid);
+        allow create, update: if ehLider(cid);
+      }
+
+      /* áreas de dados: pacientes, sessoes, agenda, relatorios */
+      match /{secao}/{item} {
+        allow get, list: if secao in ['pacientes', 'sessoes', 'agenda', 'relatorios']
+          && podeVer(cid, secao);
+        allow create: if secao in ['pacientes', 'sessoes', 'agenda', 'relatorios']
+          && podeEditar(cid) && request.resource.data.criadoPor == uid();
+        allow update, delete: if secao in ['pacientes', 'sessoes', 'agenda', 'relatorios']
+          && podeEditar(cid);
+      }
+    }
+  }
+}
